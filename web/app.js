@@ -1,7 +1,8 @@
 // Review agent activity viewer. Reads the records the agent writes under runs/:
 //   runs/index.json            every reply, newest first (each entry is a meta.json)
 //   runs/<id>/meta.json        the reply's details and its attempts
-//   runs/<id>/attempt-<n>.*    one attempt's events (.jsonl) or output (.txt)
+//   runs/<id>/attempt-<n>.*    one attempt's events (.jsonl), or agy's output (.txt) in records
+//                              made before agy's events were kept
 //   runs/<id>/prompt.txt       the prompt sent to the model
 //   runs/<id>/reply.md         the comment that was posted
 "use strict";
@@ -314,6 +315,115 @@ function renderCliAttempt(events, run) {
   return items;
 }
 
+// What an agy tool call did, from its parameters
+function agyToolSummary(name, params, cwd) {
+  const rel = (path) => (cwd && typeof path === "string" && path.startsWith(cwd + "/") ? path.slice(cwd.length + 1) : path);
+  const path = params.AbsolutePath || params.Path || params.FilePath || params.TargetFile || params.DirectoryPath;
+  switch (name) {
+    case "run_command":
+      return params.CommandLine || JSON.stringify(params);
+    case "grep_search":
+      return `${params.Query || params.Pattern || ""}${params.SearchPath ? " in " + rel(params.SearchPath) : ""}`;
+    case "find_by_name":
+      return `${params.Pattern || ""}${params.SearchDirectory ? " in " + rel(params.SearchDirectory) : ""}`;
+    default:
+      if (path) {
+        const lines = params.StartLine ? ` (lines ${params.StartLine}${params.EndLine ? "-" + params.EndLine : ""})` : "";
+        return rel(path) + lines;
+      }
+      return JSON.stringify(params);
+  }
+}
+
+// Antigravity CLI: its stream-json events. Each step (a tool call, or text the model writes) comes
+// as updates with the same step_index: an ACTIVE one when it starts, text deltas as it is
+// written, and a DONE one at the end. Lines that aren't JSON are agy's own messages, such as an
+// unknown model or a timeout.
+function renderAgyAttempt(text, run) {
+  const items = [];
+  const steps = new Map();
+  let cwd = "";
+  let raw = [];
+  const flushRaw = () => {
+    if (raw.length) items.push(item("error", "agy", el("pre", { class: "output error", text: raw.join("\n") })));
+    raw = [];
+  };
+  const lines = text.split("\n");
+  lines.forEach((line, i) => {
+    if (!line.trim()) return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      // A partial last line while the attempt is still being written
+      if (i < lines.length - 1) raw.push(line);
+      return;
+    }
+    flushRaw();
+    if (event.event === "init") {
+      cwd = event.init?.cwd || "";
+      const where = cwd.includes("/worktree.") && run.checkout ? `the checkout of ${run.repo} at ${run.checkout}` : cwd || "?";
+      items.push(item("session", "Started", `${event.init?.model || "agy"} in ${where}`));
+    } else if (event.event === "step_update") {
+      const update = event.step_update || {};
+      let step = steps.get(update.step_index);
+      if (!step) {
+        step = { type: update.step_type, text: "", thinking: "" };
+        steps.set(update.step_index, step);
+        // The step's place in the list; filled in once its updates are read
+        items.push(step);
+      }
+      step.state = update.state;
+      step.tool = update.tool_info || step.tool;
+      step.name = update.tool_name || step.name;
+      if (update.text_delta) step.text += update.text_delta;
+      if (update.thinking_delta) step.thinking += update.thinking_delta;
+      if (update.thinking) step.thinking += update.thinking;
+    } else if (event.event === "result") {
+      const result = event.result || {};
+      const usage = result.usage || {};
+      const facts = [
+        result.status === "SUCCESS" ? "Finished" : `Ended: ${result.status || "?"}`,
+        result.num_turns != null ? `${result.num_turns} turns` : "",
+        result.duration_seconds ? formatDuration(result.duration_seconds * 1000) : "",
+        usage.input_tokens != null ? `${formatNumber((usage.input_tokens || 0) + (usage.cache_read_tokens || 0))} input tokens (${formatNumber(usage.cache_read_tokens || 0)} from cache)` : "",
+        usage.output_tokens != null ? `${formatNumber(usage.output_tokens)} output tokens` : "",
+        usage.thinking_tokens ? `${formatNumber(usage.thinking_tokens)} thinking tokens` : "",
+      ].filter(Boolean);
+      items.push(item(result.status === "SUCCESS" ? "result" : "error", "Result", el("div", {},
+        el("div", { text: facts.join(" · ") }),
+        result.error ? el("pre", { class: "output error", text: result.error }) : null)));
+    }
+  });
+  flushRaw();
+
+  return items.flatMap((entry) => {
+    if (entry instanceof Node) return [entry];
+    const step = entry;
+    if (step.type === "tool") {
+      const params = step.tool?.parameters || {};
+      const output = step.tool?.output;
+      const key = `agy-${run.id}-${items.indexOf(entry)}`;
+      return [item("tool", step.name || step.tool?.name || "tool", el("div", {},
+        el("code", { class: "tool-call", text: agyToolSummary(step.name || step.tool?.name, params, cwd) }),
+        step.state === "ACTIVE"
+          ? el("div", { class: "muted small", text: "Waiting for output..." })
+          : output == null
+            ? null
+            : el("details", { "data-key": key },
+                el("summary", { text: `Output (${formatNumber(String(output).length)} characters)` }),
+                collapsibleOutput(String(output), false, key))))];
+    }
+    if (step.type === "agent_response") {
+      return [
+        step.thinking.trim() ? item("thinking", "Thinking", thinkingBody(step.thinking)) : null,
+        step.text.trim() ? item("text", "agy", markdown(step.text)) : null,
+      ].filter(Boolean);
+    }
+    return [];
+  });
+}
+
 // Claude API: the server-sent events of one streamed request
 function renderApiAttempt(events) {
   const blocks = [];
@@ -363,7 +473,9 @@ async function renderAttempt(run, attempt) {
   let body;
   try {
     const text = await fetchText(`runs/${encodeURIComponent(run.id)}/${encodeURIComponent(attempt.file)}`);
-    if (attempt.backend === "agy") body = [item("text", "Output", collapsibleOutput(text, false, `attempt-${attempt.n}`))];
+    if (attempt.backend === "agy" && attempt.file.endsWith(".txt")) {
+      body = [item("text", "Output", collapsibleOutput(text, false, `attempt-${attempt.n}`))];
+    } else if (attempt.backend === "agy") body = renderAgyAttempt(text, run);
     else {
       const events = parseJsonLines(text);
       body = attempt.backend === "claude-cli" ? renderCliAttempt(events, run) : renderApiAttempt(events);

@@ -453,7 +453,7 @@ run_finish() {
 # set, the attempt's events are also written there for the dashboard.
 # ------------------------------------------------------------------------------
 run_agy() {
-  local model="$1" prompt
+  local model="$1" prompt events rc result
   prompt=$(cat "$2")
   # agy takes the prompt as an argument, which Linux limits to MAX_ARG_STRLEN (128 KiB). A long
   # prompt loses its middle (the end of the diff or the start of the discussion), so the request
@@ -461,9 +461,28 @@ run_agy() {
   if [ ${#prompt} -gt 120000 ]; then
     prompt="${prompt:0:70000}"$'\n\n[... part of the prompt was cut here to stay within system argument limits ...]\n\n'"${prompt: -48000}"
   fi
-  (cd "${CHECKOUT_DIR:-.}" && agy $AGY_FLAGS --model "$model" --print-timeout "$AGY_TIMEOUT" -p "$prompt" 2>&1) |
-    redact | tee -a "${RUN_ATTEMPT_FILE:-/dev/null}"
-  return "${PIPESTATUS[0]}"
+  # agy streams its steps as JSON lines (each tool call with its output, and the reply as it is
+  # written), which go to the record as they arrive, so the dashboard shows the attempt while it
+  # runs. The reply is the response of the final "result" event, whose status says whether the
+  # turn worked. agy's own messages, such as an unknown model or a timeout, are lines that aren't
+  # JSON; they are kept in the record and go to the log.
+  events=$(mktemp /tmp/agy_events.XXXXXX)
+  (cd "${CHECKOUT_DIR:-.}" && agy $AGY_FLAGS --model "$model" --print-timeout "$AGY_TIMEOUT" --output-format stream-json -p "$prompt" 2>&1) |
+    redact | tee -a "${RUN_ATTEMPT_FILE:-/dev/null}" > "$events"
+  rc=${PIPESTATUS[0]}
+  jq -Rr '. as $line | try (fromjson | empty) catch $line' "$events" >&2
+  result=$(jq -Rc '(try fromjson catch null) | objects | select(.event == "result") | .result' "$events" | tail -n 1)
+  rm -f "$events"
+  if [ -z "$result" ]; then
+    echo "agy ended without a result (exit $rc)" >&2
+    return $((rc == 0 ? 1 : rc))
+  fi
+  if [ "$(jq -r '.status // ""' <<< "$result")" != SUCCESS ]; then
+    echo "agy: $(jq -r '.error // .status // "no reply"' <<< "$result")" >&2
+    return $((rc == 0 ? 1 : rc))
+  fi
+  jq -r '.response // ""' <<< "$result"
+  return "$rc"
 }
 
 run_claude_cli() {
@@ -1002,7 +1021,7 @@ PROMPT_EOF
       attempt=$((attempt + 1))
       RUN_ATTEMPT_FILE=""
       if [ -n "${RUN_DIR:-}" ]; then
-        RUN_ATTEMPT_FILE="$RUN_DIR/attempt-$attempt.$([ "$backend" = "agy" ] && echo txt || echo jsonl)"
+        RUN_ATTEMPT_FILE="$RUN_DIR/attempt-$attempt.jsonl"
         : > "$RUN_ATTEMPT_FILE"
       fi
       # agy's effort is part of its model's name (gemini-4-hydrogen-high), so its attempts have none

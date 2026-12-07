@@ -273,7 +273,7 @@ Each record also says whether the mention came from an admin or a contributor. A
 
 Models never return their raw reasoning, only a readable summary of it, so the thinking shown is that summary. Showing summaries costs no extra tokens: the model thinks, and is billed, the same either way.
 
-**Layout.** Records go under `$DASHBOARD_DIR/runs/<id>/`, with `meta.json`, `prompt.txt`, `attempt-<n>.jsonl` (`.txt` for `agy`) and `reply.md`. `runs/index.json` lists them all. The viewer in `web/` is copied into `$DASHBOARD_DIR` each time the agent starts. It's static pages with no third-party scripts, so any web server can host it. Only the settings page needs a server, the settings API (see [Who Can Ask the Bot](#who-can-ask-the-bot)).
+**Layout.** Records go under `$DASHBOARD_DIR/runs/<id>/`, with `meta.json`, `prompt.txt`, `attempt-<n>.jsonl` (each method's event stream, `agy`'s included; older `agy` records have plain-text `.txt` output) and `reply.md`. `runs/index.json` lists them all. The viewer in `web/` is copied into `$DASHBOARD_DIR` each time the agent starts. It's static pages with no third-party scripts, so any web server can host it. Only the settings page needs a server, the settings API (see [Who Can Ask the Bot](#who-can-ask-the-bot)).
 
 **Hosting it with nginx.** Point `DASHBOARD_DIR` at a folder nginx can read, such as `/srv/review-agent`, owned by the agent's user with group `www-data` and mode `2750`. Serve it with password protection, since records contain code and comments from private repositories. The unit file already lets the service write to `/srv/review-agent`.
 
