@@ -121,8 +121,9 @@ CLAUDE_API_MAX_TOKENS="${CLAUDE_API_MAX_TOKENS:-64000}"
 AGY_TIMEOUT="${AGY_TIMEOUT:-15m0s}"
 AGY_FLAGS="${AGY_FLAGS:---dangerously-skip-permissions}"
 # Models tried in order (see `agy models`); the next one is used if a model fails,
-# e.g. because its quota is exhausted.
-AGY_MODELS="${AGY_MODELS:-gemini-3.8-flash-high claude-opus-4-6-thinking claude-sonnet-4-6}"
+# e.g. because its quota is exhausted. The settings page's Antigravity models for admins replace
+# this list once set.
+AGY_MODELS="${AGY_MODELS:-gemini-4-hydrogen-high gemini-4-hydrogen-medium}"
 
 # Monitored repositories list
 if [ -n "${WATCH_REPOS:-}" ]; then
@@ -157,7 +158,8 @@ log() {
 #   models.admin, models.contributor
 #                             {models: [default, fallbacks...], effort} for the Claude backends,
 #                             and backends: [default, fallbacks...], the methods to reply with.
-#                             A contributor's backends never include agy.
+#                             A contributor's backends never include agy. An admin's entry can
+#                             also hold agy_models: [default, fallbacks...] for agy.
 # GitHub names are compared case-insensitively.
 # ------------------------------------------------------------------------------
 # access_init: write the defaults the first time: ADMIN_USER is the only admin, no repo is open to
@@ -192,11 +194,11 @@ access_role() {
     else "none" end' "$ACCESS_FILE" 2>/dev/null || echo none
 }
 
-# access_models ROLE: "EFFORT|MODEL MODEL...|BACKEND BACKEND..." for ROLE, each part empty when it
-# isn't set
+# access_models ROLE: "EFFORT|MODEL MODEL...|BACKEND BACKEND...|AGY_MODEL AGY_MODEL..." for ROLE,
+# each part empty when it isn't set
 access_models() {
   jq -r --arg r "$1" '.models[$r] // {} |
-    "\(.effort // "")|\(.models // [] | join(" "))|\(.backends // [] | join(" "))"' "$ACCESS_FILE" 2>/dev/null
+    "\(.effort // "")|\(.models // [] | join(" "))|\(.backends // [] | join(" "))|\(.agy_models // [] | join(" "))"' "$ACCESS_FILE" 2>/dev/null
 }
 
 # access_admins: every admin as "@a, @b", ADMIN_USER first
@@ -787,8 +789,8 @@ answer_comment() {
   # "--model <name>" (each tried before the configured ones) and "--effort <level>". All three
   # are removed from the prompt.
   local req_model="" req_method="" CLAUDE_EFFORT="$CLAUDE_EFFORT" role_effort="" role_models="" role_backends=""
-  local REVIEW_ONLY=false backends
-  IFS='|' read -r role_effort role_models role_backends <<< "$(access_models "$role")"
+  local role_agy_models="" REVIEW_ONLY=false backends
+  IFS='|' read -r role_effort role_models role_backends role_agy_models <<< "$(access_models "$role")"
   [ -n "$role_effort" ] && CLAUDE_EFFORT="$role_effort"
   backends="${role_backends:-$AI_BACKENDS}"
   [ "$role" = contributor ] && REVIEW_ONLY=true
@@ -981,7 +983,7 @@ PROMPT_EOF
           log "Skipping agy for @$comment_user's review: it only answers admins"
           continue
         fi
-        models="$AGY_MODELS"
+        models="${role_agy_models:-$AGY_MODELS}"
         ;;
       *) log "Unknown backend '$backend'; skipping"; continue ;;
     esac
@@ -1003,8 +1005,9 @@ PROMPT_EOF
         RUN_ATTEMPT_FILE="$RUN_DIR/attempt-$attempt.$([ "$backend" = "agy" ] && echo txt || echo jsonl)"
         : > "$RUN_ATTEMPT_FILE"
       fi
+      # agy's effort is part of its model's name (gemini-4-hydrogen-high), so its attempts have none
       run_update '.attempts += [{n: ($n | tonumber), backend: $b, model: $m, effort: $e, file: $f, started_at: $t, status: "running"}]' \
-        --arg n "$attempt" --arg b "$backend" --arg m "$model" --arg e "$CLAUDE_EFFORT" \
+        --arg n "$attempt" --arg b "$backend" --arg m "$model" --arg e "$([ "$backend" = agy ] || echo "$CLAUDE_EFFORT")" \
         --arg f "${RUN_ATTEMPT_FILE##*/}" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
       # Stream live to terminal, log file, and capture into temp_output

@@ -439,6 +439,8 @@ pre.output.error { color: var(--bad); }
 }
 .model-row + .model-row { border-top: 1px solid var(--border); padding-top: 12px; }
 .model-role { align-self: center; grid-row: span 2; }
+/* A row with agy among its methods has a third line, for agy's models */
+.model-row.with-agy .model-role { grid-row: span 3; }
 .model-field.new-line { grid-column-start: 2; }
 .model-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .model-field select { width: 100%; }

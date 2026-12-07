@@ -219,9 +219,9 @@ People are added by GitHub username, with or without the `@`, and several at onc
 | :--- | :--- | :--- |
 | Claude Code CLI (`claude-cli`) | This machine's `claude` login | Read the checkout and, for admins, run commands, `gh` and open PRs |
 | Claude API (`claude-api`) | The API key saved on the Settings page (or `ANTHROPIC_API_KEY` in `.env`) | Answer from the prompt only: the comment, the diff, the CI summary and the earlier discussion |
-| Antigravity CLI (`agy`) | `agy`'s own login, and `AGY_MODELS` from `.env` | Like the Claude Code CLI; admins only |
+| Antigravity CLI (`agy`) | `agy`'s own login, and the admins' Antigravity models from the settings page (`AGY_MODELS` from `.env` until they are set) | Like the Claude Code CLI; admins only |
 
-The page warns when a group uses the Claude API and no key is set; add one on the same page. The default model, a fallback model and the effort apply to the Claude methods. Settings saved before methods could be chosen have none, and then `AI_BACKENDS` from `.env` is used. `./setup.sh` saves the backends you pick there as the admins' method.
+The page warns when a group uses the Claude API and no key is set; add one on the same page. The default model, a fallback model and the effort apply to the Claude methods. When the admins' method or fallback method is `agy`, the page also sets an Antigravity model and fallback, from the list `agy models` gives on the server (each one's effort is in its name, such as `gemini-4-hydrogen-xhigh`), and warns when a chosen one isn't offered any more. Settings saved before methods could be chosen have none, and then `AI_BACKENDS` from `.env` is used. `./setup.sh` saves the backends you pick there as the admins' method.
 
 **What a contributor gets.** On a pull request, the bot writes a review in the usual format, using the comment only as a hint about what to focus on. If the comment asks for something else, the bot doesn't do it, and says that it only reviews pull requests for contributors. On an issue, it replies that it only reviews pull requests. Past the daily limit, it replies that they should ask again later. These replies don't use a model.
 
@@ -328,7 +328,7 @@ Review with the Claude API instead of the CLI:
 Use the Antigravity CLI with one of its models:
 
 ```text
-@your-bot-username review --method agy --model claude-opus-4-6-thinking
+@your-bot-username review --method agy --model gemini-4-hydrogen-xhigh
 ```
 
 Review with the most capable model:
@@ -364,7 +364,7 @@ Keep the default model, but think harder:
 - The method and model you name are tried first. If they fail, the configured ones are used as fallbacks, so you still get a reply. An unknown method is ignored.
 - The options are removed from the comment before it reaches the model.
 - The "Reviewed by" line at the bottom of the reply names the model that actually answered, and the dashboard shows the method.
-- `--model` applies to the Claude methods, and to `agy` only together with `--method agy`, since `agy`'s model names are different. Otherwise `agy` uses `AGY_MODELS`.
+- `--model` applies to the Claude methods, and to `agy` only together with `--method agy`, since `agy`'s model names are different. Otherwise `agy` uses the admins' Antigravity models from the settings page, or `AGY_MODELS`.
 
 ---
 
@@ -396,7 +396,7 @@ Keep the default model, but think harder:
 | `DASHBOARD_DIR` | No | `./data/dashboard` | Where the activity records and the dashboard viewer are written, for a web server to serve. |
 | `RUNS_KEEP_DAYS` | No | `7` | Days to keep activity records. |
 | `AGY_TIMEOUT` | No | `15m0s` | Maximum execution timeout for Antigravity CLI reasoning. |
-| `AGY_MODELS` | No | `gemini-3.8-flash-high claude-opus-4-6-thinking claude-sonnet-4-6` | Space-separated models tried in order (see `agy models`). If one fails, e.g. its quota is exhausted, the next is used. |
+| `AGY_MODELS` | No | `gemini-4-hydrogen-high gemini-4-hydrogen-medium` | Space-separated models tried in order (see `agy models`). If one fails, e.g. its quota is exhausted, the next is used. The settings page's Antigravity models for admins replace it once saved; that page lists what `agy models` offers and warns when a chosen model isn't offered any more. |
 | `AGY_FLAGS` | No | `--dangerously-skip-permissions` | Additional CLI flags passed to `agy`. |
 | `OWNER_NAME` | No | `$ADMIN_USER` | Name in the closing "Reviewed by *model* on behalf of *OWNER_NAME*" line of every response; links to `github.com/$ADMIN_USER`. |
 | `BOT_FOOTER` | No | None | Extra text appended to responses, before the "Reviewed by" line. |

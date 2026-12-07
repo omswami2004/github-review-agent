@@ -378,7 +378,7 @@ async function renderAttempt(run, attempt) {
     el("h3", {},
       `Attempt ${attempt.n}: ${attempt.backend}, ${modelName(attempt.model)}`,
       el("span", { class: `badge attempt-${attempt.status}`, text: label }),
-      el("span", { class: "muted small", text: ` effort ${attempt.effort} · ${formatDuration(between(attempt.started_at, attempt.finished_at))}` })),
+      el("span", { class: "muted small", text: ` ${attempt.effort ? `effort ${attempt.effort} · ` : ""}${formatDuration(between(attempt.started_at, attempt.finished_at))}` })),
     el("ol", { class: "timeline" }, body));
 }
 

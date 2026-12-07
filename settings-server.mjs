@@ -2,7 +2,8 @@
 // password. It reads and writes the access settings (data/access.json), which the agent reads
 // again for every mention, so a saved change applies from the next one.
 //   GET /api/settings   the settings, and what the page shows from .env (bot, owner, backends,
-//                       agy's models, and whether an API key is set)
+//                       agy's models, and whether an API key is set), with the models
+//                       `agy models` offers
 //   PUT /api/settings   replace the settings: {settings, base}, where base is the updated_at the
 //                       page loaded, so a change saved elsewhere in the meantime isn't overwritten
 //   PUT /api/api-key    save the Claude API key: {key}. It is checked with Anthropic first, then
@@ -11,6 +12,7 @@
 //   DELETE /api/api-key remove the saved key (ANTHROPIC_API_KEY in .env is used again, if set)
 // No answer ever contains the key: only where it came from and its last four characters.
 // Run with node (no dependencies). It listens on 127.0.0.1 only.
+import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -31,6 +33,11 @@ const CONTRIBUTOR_BACKENDS = ["claude-cli", "claude-api"];
 // Anthropic API keys look like sk-ant-api03-...; the exact form is left to Anthropic's check
 const API_KEY_RE = /^sk-ant-[A-Za-z0-9_-]{20,300}$/;
 const ANTHROPIC_VERSION = "2026-10-21";
+// agy's models when AGY_MODELS isn't in .env, as in review-agent.sh
+const DEFAULT_AGY_MODELS = "gemini-4-hydrogen-high gemini-4-hydrogen-medium";
+// How long the list from `agy models` is kept, and how long a failure to get it is
+const AGY_LIST_TTL = 10 * 60 * 1000;
+const AGY_LIST_RETRY = 60 * 1000;
 
 // The few .env settings this needs, read on every request so a change to .env shows up. Values
 // that use shell expansion are skipped, and their defaults used instead. Of ANTHROPIC_API_KEY,
@@ -56,12 +63,34 @@ async function agentEnv() {
     bot: env.BOT_USER || "",
     owner: env.ADMIN_USER || "",
     backends: (env.AI_BACKENDS || "claude-cli claude-api").split(/\s+/).filter(Boolean),
-    agyModels: (env.AGY_MODELS || "gemini-3.8-flash-high claude-opus-4-6-thinking claude-sonnet-4-6").split(/\s+/).filter(Boolean),
+    agyModels: (env.AGY_MODELS || DEFAULT_AGY_MODELS).split(/\s+/).filter(Boolean),
     // The last four characters of ANTHROPIC_API_KEY in .env, "" if they can't be known, or null
     envKey: env.envKey ?? null,
     accessFile: resolve(AGENT_DIR, env.ACCESS_FILE || join(dataDir, "access.json")),
     apiKeyFile: resolve(AGENT_DIR, env.API_KEY_FILE || join(dataDir, "secrets", "anthropic-api-key.json")),
   };
+}
+
+// The models agy offers now, [{id, name}] from `agy models` ("id<TAB>name" lines), or null when
+// they can't be listed. Listing takes a few seconds, so the answer is kept for a while, and one
+// listing is shared by requests that arrive while it runs.
+let agyList = { at: 0, ttl: 0, models: null, pending: null };
+function agyAvailable() {
+  if (Date.now() - agyList.at < agyList.ttl) return Promise.resolve(agyList.models);
+  agyList.pending ??= new Promise((done) => {
+    execFile("agy", ["models"], { timeout: 30000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+      const models = error ? [] : stdout.split("\n").flatMap((line) => {
+        const [id, name] = line.split("\t").map((part) => part.trim());
+        return name !== undefined && MODEL_RE.test(id || "") ? [{ id, name: name || id }] : [];
+      });
+      if (!models.length) console.error(`agy models: ${error ? error.message : "no models listed"}`);
+      agyList = models.length
+        ? { at: Date.now(), ttl: AGY_LIST_TTL, models, pending: null }
+        : { at: Date.now(), ttl: AGY_LIST_RETRY, models: null, pending: null };
+      done(agyList.models);
+    });
+  });
+  return agyList.pending;
 }
 
 // An error to answer with: 400 for a request that can't be done as sent
@@ -109,6 +138,16 @@ function models(entry, role) {
       }
     }
     result.backends = backends;
+  }
+  // agy's models, a default and fallbacks, for admins only. Without them the agent uses AGY_MODELS
+  // from .env.
+  if (role === "admin" && entry.agy_models !== undefined) {
+    const agy = Array.isArray(entry.agy_models) ? [...new Set(entry.agy_models.map(String))] : [];
+    if (agy.length < 1 || agy.length > 5) throw new BadRequest("agy needs a model, and at most 4 fallbacks");
+    for (const model of agy) {
+      if (!MODEL_RE.test(model)) throw new BadRequest(`"${model}" isn't a model ID`);
+    }
+    result.agy_models = agy;
   }
   return result;
 }
@@ -289,7 +328,14 @@ async function handle(req, res) {
   if (path !== "/api/settings" && path !== "/api/api-key") return send(res, 404, { error: "Not found" });
   const env = await agentEnv();
   if (path === "/api/api-key") return handleApiKey(req, res, env);
-  const info = { bot: env.bot, owner: env.owner, backends: env.backends, agy_models: env.agyModels, api_key: await apiKeyInfo(env) };
+  const info = {
+    bot: env.bot,
+    owner: env.owner,
+    backends: env.backends,
+    agy_models: env.agyModels,
+    agy_available: await agyAvailable(),
+    api_key: await apiKeyInfo(env),
+  };
 
   if (req.method === "GET") {
     const settings = await readSettings(env.accessFile);
@@ -324,4 +370,8 @@ createServer((req, res) => {
     console.error(error);
     send(res, 500, { error: "The settings couldn't be read or saved; see journalctl --user -u review-agent-settings" });
   });
-}).listen(PORT, "127.0.0.1", () => console.log(`Settings API listening on 127.0.0.1:${PORT}`));
+}).listen(PORT, "127.0.0.1", () => {
+  console.log(`Settings API listening on 127.0.0.1:${PORT}`);
+  // List agy's models now, so the page doesn't wait for it
+  agyAvailable();
+});

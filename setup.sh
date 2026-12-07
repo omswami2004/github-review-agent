@@ -120,14 +120,16 @@ unset ENV_FILE
 # Where the agent reads the API key; a new key is tested from a temporary copy first
 SAVED_API_KEY_FILE="$API_KEY_FILE"
 
-# The admins' method (backends), Claude models and effort are kept in the access settings (the
-# dashboard's settings page), so start from those. The ones picked below are saved there too.
-IFS='|' read -r access_effort access_list access_backends <<< "$(access_models admin)"
+# The admins' method (backends), Claude models, effort and agy models are kept in the access
+# settings (the dashboard's settings page), so start from those. The ones picked below are saved
+# there too.
+IFS='|' read -r access_effort access_list access_backends access_agy <<< "$(access_models admin)"
 if [ -n "$access_list" ]; then
   CLAUDE_MODELS="$access_list" CLAUDE_API_MODELS="$access_list"
   [ -n "$access_effort" ] && CLAUDE_EFFORT="$access_effort"
 fi
 [ -n "$access_backends" ] && AI_BACKENDS="$access_backends"
+[ -n "$access_agy" ] && AGY_MODELS="$access_agy"
 
 # ------------------------------------------------------------------------------
 # 3. Choose the backends
@@ -441,8 +443,9 @@ fi
 chmod 600 "$AGENT_ENV"
 ok "Saved .env (previous version in .env.bak)"
 
-# The admins' backends, and their models from the first Claude backend, go to the access settings,
-# which the agent reads them from. The agent writes the settings on its first start, from .env.
+# The admins' backends, their models from the first Claude backend, and agy's models when agy was
+# set up, go to the access settings, which the agent reads them from. The agent writes the settings
+# on its first start, from .env.
 admin_models=""
 for backend in $backends; do
   case "$backend" in
@@ -451,10 +454,11 @@ for backend in $backends; do
   esac
 done
 if [ -s "$ACCESS_FILE" ]; then
-  jq --arg m "$admin_models" --arg e "$CLAUDE_EFFORT" --arg b "$backends" '
+  jq --arg m "$admin_models" --arg e "$CLAUDE_EFFORT" --arg b "$backends" --arg a "${PENDING[AGY_MODELS]:-}" '
     def words: split(" ") | map(select(. != ""));
     .models.admin.backends = ($b | words) |
-    if $m != "" then .models.admin += {models: ($m | words), effort: $e} else . end' \
+    if $m != "" then .models.admin += {models: ($m | words), effort: $e} else . end |
+    if $a != "" then .models.admin.agy_models = ($a | words) else . end' \
     "$ACCESS_FILE" > "$ACCESS_FILE.tmp" && mv "$ACCESS_FILE.tmp" "$ACCESS_FILE" &&
     ok "Saved the admins' method${admin_models:+ and models} to the access settings"
 fi

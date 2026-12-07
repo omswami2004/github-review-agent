@@ -72,7 +72,8 @@ const keyInput = el("input", {
 // Helpers
 // ---------------------------------------------------------------------------
 // The parts of the saved settings the form edits. Settings saved before methods could be chosen
-// have none, and the agent then uses AI_BACKENDS from .env, so the form starts from that.
+// have none, and the agent then uses AI_BACKENDS from .env, so the form starts from that. Likewise,
+// admins without agy models of their own get AGY_MODELS from .env.
 function editable(settings, info = {}) {
   const models = (role) => {
     const entry = settings.models?.[role] || {};
@@ -80,11 +81,16 @@ function editable(settings, info = {}) {
     const allowed = ROLE_METHODS[role];
     let backends = (entry.backends || info.backends || []).filter((backend) => allowed.includes(backend));
     if (!backends.length) backends = ["claude-cli"];
-    return {
+    const result = {
       models: list.length ? [...list] : [KNOWN_MODELS[2]],
       effort: entry.effort || "high",
       backends,
     };
+    if (role === "admin") {
+      const agy = entry.agy_models?.length ? entry.agy_models : info.agy_models || [];
+      if (agy.length) result.agy_models = [...agy];
+    }
+    return result;
   };
   return {
     admins: [...(settings.admins || [])],
@@ -299,6 +305,28 @@ function contributorsCard() {
     el("p", { class: "muted small", text: "Counted over the last 24 hours, across all repos. 0 means no limit. A contributor who reaches it is told to ask again later." }));
 }
 
+// agy's models: the ones `agy models` offers, then any other the admins' settings use. null when
+// agy couldn't be asked.
+const agyOffered = () => state.info.agy_available || null;
+
+function agyName(id) {
+  const offered = agyOffered()?.find((model) => model.id === id);
+  if (offered) return offered.name;
+  return agyOffered() ? `${id} (not offered by agy)` : id;
+}
+
+function agyOptions() {
+  const offered = (agyOffered() || []).map((model) => model.id);
+  return [...new Set([...offered, ...(state.settings.models.admin.agy_models || [])])];
+}
+
+// The admins' agy models that agy doesn't offer any more
+function agyMissing() {
+  const offered = agyOffered();
+  if (!offered) return [];
+  return (state.settings.models.admin.agy_models || []).filter((id) => !offered.some((model) => model.id === id));
+}
+
 function modelOptions() {
   const used = ["admin", "contributor"].flatMap((role) => state.settings.models[role].models);
   return [...new Set([...KNOWN_MODELS, ...used])];
@@ -309,13 +337,32 @@ function select(label, options, value, onchange) {
     options.map(([id, text]) => el("option", { value: id, selected: id === value, text })));
 }
 
+// The Antigravity model and its fallback, for a row whose methods include agy
+function agyFields(entry, label) {
+  const [model = "", fallback = ""] = entry.agy_models || [];
+  const options = agyOptions();
+  return [
+    el("label", { class: "model-field new-line" }, el("span", { class: "muted small", text: "Antigravity model" }),
+      select(`${label}: Antigravity model`, [...(model ? [] : [["", "Choose a model"]]), ...options.map((id) => [id, agyName(id)])], model, (value) => {
+        entry.agy_models = [value, ...(fallback && fallback !== value ? [fallback] : [])];
+        render();
+      })),
+    el("label", { class: "model-field" }, el("span", { class: "muted small", text: "Antigravity fallback model" }),
+      select(`${label}: Antigravity fallback model`, [["", "None"], ...options.filter((id) => id !== model).map((id) => [id, agyName(id)])], fallback, (value) => {
+        entry.agy_models = [model, ...(value ? [value] : [])];
+        render();
+      })),
+  ];
+}
+
 function modelRow(role, label, note) {
   const entry = state.settings.models[role];
   const [model = KNOWN_MODELS[1], fallback = ""] = entry.models;
   const [method = "claude-cli", fallbackMethod = ""] = entry.backends;
   const options = modelOptions();
   const methods = METHODS.filter(([id]) => ROLE_METHODS[role].includes(id));
-  return el("div", { class: "model-row" },
+  const usesAgy = role === "admin" && entry.backends.includes("agy");
+  return el("div", { class: `model-row${usesAgy ? " with-agy" : ""}` },
     el("div", { class: "model-role" }, el("strong", { text: label }), el("div", { class: "muted small" }, note)),
     el("label", { class: "model-field" }, el("span", { class: "muted small", text: "Method" }),
       select(`${label}: method`, methods, method, (value) => {
@@ -341,26 +388,35 @@ function modelRow(role, label, note) {
       select(`${label}: effort`, EFFORTS.map((effort) => [effort, effort]), entry.effort, (value) => {
         entry.effort = value;
         render();
-      })));
+      })),
+    usesAgy ? agyFields(entry, label) : null);
 }
 
 function modelsCard() {
   const used = ["admin", "contributor"].flatMap((role) => state.settings.models[role].backends);
-  const agyModels = state.info.agy_models || [];
+  const adminAgy = state.settings.models.admin.backends.includes("agy");
+  const missing = adminAgy ? agyMissing() : [];
   return card("Method and models",
     ["The method writes the reply: the Claude Code CLI with this machine's Claude login, which can read the code and run commands; " +
       "the Claude API with the API key, which answers from the diff and the discussion in the prompt; or the Antigravity CLI. " +
       "The fallback method, and the fallback model, are tried when the first one fails, for example when its usage limit is reached. " +
-      "The models and effort are for the Claude methods."],
+      "The default and fallback models and the effort are for the Claude methods. The Antigravity models are for agy, " +
+      "and each one's effort is in its name."],
     el("div", { class: "models" },
       modelRow("admin", "Admins", [code("--method"), ", ", code("--model"), " and ", code("--effort"), " in a comment override these for one reply."]),
       modelRow("contributor", "Contributors", "Contributors can't choose another method or model, and can't use agy.")),
     used.includes("claude-api") && !hasApiKey()
       ? el("p", { class: "field-warning" }, "No API key is set, so the Claude API method will fail. Add one under Claude API key below.")
       : null,
+    missing.length
+      ? el("p", { class: "field-warning" }, "agy doesn't offer ", missing.flatMap((id, i) => [i ? ", " : "", code(id)]),
+          " any more, so ", missing.length > 1 ? "those attempts fail" : "that attempt fails", ". Choose another Antigravity model above.")
+      : null,
+    adminAgy && !agyOffered()
+      ? el("p", { class: "field-warning" }, code("agy models"), " couldn't be run on the server, so only the models already chosen are listed.")
+      : null,
     used.includes("agy")
-      ? el("p", { class: "muted small" }, code("agy"), " uses ", code("AGY_MODELS"), " from .env",
-          agyModels.length ? [" (", agyModels.join(", "), ")"] : "", ", tried in order, and only answers admins.")
+      ? el("p", { class: "muted small" }, code("agy"), " only answers admins. The list is what ", code("agy models"), " offers on the server.")
       : null);
 }
 
@@ -371,6 +427,9 @@ function commentOptionsCard() {
   const admin = state.settings.models.admin;
   const model = modelName(admin.models[0] || KNOWN_MODELS[1]);
   const fable = modelName(MODEL_ALIASES.fable);
+  // An agy model to show in an example: the first one agy offers that the admins don't use first
+  const agyIds = (agyOffered() || []).map((model) => model.id);
+  const agyExample = agyIds.find((id) => id !== admin.agy_models?.[0]) || agyIds[0];
   const noKey = hasApiKey() ? "" : " No API key is set, so this fails until one is added.";
   // Each option stays on one line with its value, so "--effort low" never breaks after a hyphen
   const example = (comment, explanation) => el("li", { class: "example" },
@@ -389,10 +448,12 @@ function commentOptionsCard() {
         `${modelName(MODEL_ALIASES.haiku)} at low effort, for a quick, cheaper answer`),
       example("review this PR --method api",
         `The Claude API instead of the CLI, with the admins' model (${model}). It answers from the diff and the discussion, and can't run commands or push.${noKey}`),
-      example("review this PR --method api --model fable --effort high", `The Claude API with ${fable} at high effort`)),
+      example("review this PR --method api --model fable --effort high", `The Claude API with ${fable} at high effort`),
+      agyExample ? example(`review this PR --method agy --model ${agyExample}`, `The Antigravity CLI with ${agyName(agyExample)}`) : null),
     el("dl", { class: "options-ref" },
       el("dt", {}, code("--model")),
-      el("dd", {}, list(Object.entries(MODEL_ALIASES).map(([alias, id]) => [alias, modelName(id)])), ", or a full model ID such as ", code(MODEL_ALIASES.sonnet)),
+      el("dd", {}, list(Object.entries(MODEL_ALIASES).map(([alias, id]) => [alias, modelName(id)])), ", or a full model ID such as ", code(MODEL_ALIASES.sonnet),
+        agyIds.length ? ["; with ", code("--method agy"), ", one of agy's: ", list(agyIds.map((id) => [id]))] : ""),
       el("dt", {}, code("--effort")),
       el("dd", {}, list(EFFORTS.map((effort) => [effort]))),
       el("dt", {}, code("--method")),
